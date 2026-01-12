@@ -13,6 +13,9 @@ module atm_advection
    use mpas_constants
    use mpas_abort, only : mpas_dmpar_global_abort
    use mpas_log, only : mpas_log_write
+   use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
+
+   integer, save :: log_max_samples = 5
 
 
    contains
@@ -120,11 +123,18 @@ module atm_advection
 
          do_the_cell = .true.
          do i=1,n
-            if (cell_list(i) > nCells) do_the_cell = .false.
+            if (cell_list(i) < 1 .or. cell_list(i) > nCells) do_the_cell = .false.
          end do
 
 
-         if ( .not. do_the_cell ) cycle
+         if ( .not. do_the_cell ) then
+            n_skip_bad_cell_list = n_skip_bad_cell_list + 1
+            if (n_skip_bad_cell_list <= log_max_samples) then
+               call mpas_log_write('atm_initialize_advection_rk: skipping cell $i due to invalid cellsOnCell connectivity (out of bounds of [1,nCells])', &
+                                  messageType=MPAS_LOG_WARN, intArgs=(/iCell/))
+            end if
+            cycle
+         end if
 
 
 !  compute poynomial fit for this cell if all needed neighbors exist
@@ -288,6 +298,16 @@ module atm_advection
  
          call poly_fit_2( amatrix, bmatrix, wmatrix, ma, na, 25 )
 
+         if (ieee_is_nan(bmatrix(1,1))) then
+            ! If poly_fit_2 returns NaNs (or left output as NaNs), treat as invalid.
+            n_skip_polyfit_nan = n_skip_polyfit_nan + 1
+            if (n_skip_polyfit_nan <= log_max_samples) then
+               call mpas_log_write('atm_initialize_advection_rk: poly_fit_2 produced NaNs; skipping cell $i', &
+                                  messageType=MPAS_LOG_WARN, intArgs=(/iCell/))
+            end if
+            cycle
+         end if
+
          do i=1,nEdgesOnCell(iCell)
             ip1 = i+1
             if (ip1 > n-1) ip1 = 1
@@ -297,6 +317,11 @@ module atm_advection
             ! Defensive: halos may have incomplete connectivity
             if (iEdge < 1 .or. iEdge > nEdges) then
                do_the_cell = .false.
+               n_skip_bad_edge_index = n_skip_bad_edge_index + 1
+               if (n_skip_bad_edge_index <= log_max_samples) then
+                  call mpas_log_write('atm_initialize_advection_rk: invalid iEdge=$i for iCell=$i; skipping cell', &
+                                     messageType=MPAS_LOG_WARN, intArgs=(/iEdge,iCell/))
+               end if
                exit
             end if
 
@@ -304,6 +329,11 @@ module atm_advection
             iv2 = verticesOnEdge(2,iEdge)
             if (iv1 < 1 .or. iv1 > size(xVertex) .or. iv2 < 1 .or. iv2 > size(xVertex)) then
                do_the_cell = .false.
+               n_skip_bad_vertex_index = n_skip_bad_vertex_index + 1
+               if (n_skip_bad_vertex_index <= log_max_samples) then
+                  call mpas_log_write('atm_initialize_advection_rk: invalid verticesOnEdge (iv1=$i, iv2=$i) for iEdge=$i iCell=$i; skipping cell', &
+                                     messageType=MPAS_LOG_WARN, intArgs=(/iv1,iv2,iEdge,iCell/))
+               end if
                exit
             end if
 
@@ -344,9 +374,7 @@ module atm_advection
          do i=1, nEdgesOnCell(iCell)
             iEdge = edgesOnCell(i,iCell)
 
-            if (iEdge < 1 .or. iEdge > nEdges) cycle
-  
-  
+            
             if ( on_a_sphere ) then
                if (iCell == cellsOnEdge(1,iEdge)) then
   
@@ -409,6 +437,9 @@ module atm_advection
          end do
  
       end do ! end of loop over cells
+
+      call mpas_log_write('atm_initialize_advection_rk: guard summary (rank-local): badCellList=$i badEdge=$i badVertex=$i polyfitNaN=$i', &
+                intArgs=(/n_skip_bad_cell_list, n_skip_bad_edge_index, n_skip_bad_vertex_index, n_skip_polyfit_nan/))
 
    end subroutine atm_initialize_advection_rk
 
@@ -800,6 +831,10 @@ module atm_advection
       logical :: do_the_cell
       real (kind=RKIND) :: area_cell, sint2, cost2, sint_cost, dx, dy
 
+      integer :: n_skip_bad_cell_list
+      integer :: n_skip_bad_edge_index
+      integer :: n_skip_bad_vertex_index
+
 
       call mpas_pool_get_array(mesh, 'defc_a', defc_a)
       call mpas_pool_get_array(mesh, 'defc_b', defc_b)
@@ -825,6 +860,10 @@ module atm_advection
 
       pii = 2.*asin(1.0)
 
+      n_skip_bad_cell_list = 0
+      n_skip_bad_edge_index = 0
+      n_skip_bad_vertex_index = 0
+
       do iCell = 1, nCells
 
          cell_list(1) = iCell
@@ -837,17 +876,28 @@ module atm_advection
 
          do_the_cell = .true.
          do i=1,n
-            if (cell_list(i) > nCells) do_the_cell = .false.
+            if (cell_list(i) < 1 .or. cell_list(i) > nCells) do_the_cell = .false.
          end do
 
-
-         if (.not. do_the_cell) cycle
+         if (.not. do_the_cell) then
+            n_skip_bad_cell_list = n_skip_bad_cell_list + 1
+            if (n_skip_bad_cell_list <= log_max_samples) then
+               call mpas_log_write('atm_initialize_deformation_weights: skipping cell $i due to invalid cellsOnCell connectivity (out of bounds of [1,nCells])', &
+                                  messageType=MPAS_LOG_WARN, intArgs=(/iCell/))
+            end if
+            cycle
+         end if
 
          ! Defensive: ensure edge indices used below are valid
          do i=1,n-1
             iEdge = edgesOnCell(i,iCell)
             if (iEdge < 1 .or. iEdge > size(cellsOnEdge,2)) then
                do_the_cell = .false.
+               n_skip_bad_edge_index = n_skip_bad_edge_index + 1
+               if (n_skip_bad_edge_index <= log_max_samples) then
+                  call mpas_log_write('atm_initialize_deformation_weights: invalid iEdge=$i for iCell=$i; skipping cell', &
+                                     messageType=MPAS_LOG_WARN, intArgs=(/iEdge,iCell/))
+               end if
                exit
             end if
          end do
@@ -867,10 +917,21 @@ module atm_advection
 
             do i=2,n
                iv = verticesOnCell(i-1,iCell)
+               if (iv < 1 .or. iv > size(xVertex)) then
+                  do_the_cell = .false.
+                  n_skip_bad_vertex_index = n_skip_bad_vertex_index + 1
+                  if (n_skip_bad_vertex_index <= log_max_samples) then
+                     call mpas_log_write('atm_initialize_deformation_weights: invalid verticesOnCell iv=$i for iCell=$i; skipping cell', &
+                                        messageType=MPAS_LOG_WARN, intArgs=(/iv,iCell/))
+                  end if
+                  exit
+               end if
                xc(i) = xVertex(iv)/sphere_radius
                yc(i) = yVertex(iv)/sphere_radius
                zc(i) = zVertex(iv)/sphere_radius
             end do
+
+            if (.not. do_the_cell) cycle
 
             !
             ! In case the current cell center lies at exactly z=1.0, the sphere_angle() routine
@@ -926,9 +987,20 @@ module atm_advection
 
             do i=2,n
                iv = verticesOnCell(i-1,iCell)
+               if (iv < 1 .or. iv > size(xVertex)) then
+                  do_the_cell = .false.
+                  n_skip_bad_vertex_index = n_skip_bad_vertex_index + 1
+                  if (n_skip_bad_vertex_index <= log_max_samples) then
+                     call mpas_log_write('atm_initialize_deformation_weights: invalid verticesOnCell iv=$i for iCell=$i; skipping cell', &
+                                        messageType=MPAS_LOG_WARN, intArgs=(/iv,iCell/))
+                  end if
+                  exit
+               end if
                xp(i) = xVertex(iv)
                yp(i) = yVertex(iv)
             end do
+
+            if (.not. do_the_cell) cycle
 
          end if
 
@@ -967,6 +1039,9 @@ module atm_advection
          end do
 
       end do
+
+      call mpas_log_write('atm_initialize_deformation_weights: guard summary (rank-local): badCellList=$i badEdge=$i badVertex=$i', &
+                intArgs=(/n_skip_bad_cell_list, n_skip_bad_edge_index, n_skip_bad_vertex_index/))
 
    end subroutine atm_initialize_deformation_weights
 
