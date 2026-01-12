@@ -65,6 +65,12 @@ module atm_advection
       integer, dimension(25) :: cell_list
       logical :: add_the_cell, do_the_cell
 
+      integer :: n_skip_bad_cell_list
+      integer :: n_skip_bad_edge_index
+      integer :: n_skip_bad_vertex_index
+      integer :: n_skip_polyfit_nan
+      integer :: n_skip_polyfit_pivot
+
       real (kind=RKIND) :: cos2t, costsint, sin2t
       real (kind=RKIND), dimension(maxEdges) :: angle_2d
 
@@ -74,6 +80,12 @@ module atm_advection
 
 
       pii = 2.*asin(1.0)
+
+      n_skip_bad_cell_list = 0
+      n_skip_bad_edge_index = 0
+      n_skip_bad_vertex_index = 0
+      n_skip_polyfit_nan = 0
+      n_skip_polyfit_pivot = 0
 
       call mpas_pool_get_array(mesh, 'advCells', advCells)
       call mpas_pool_get_array(mesh, 'deriv_two', deriv_two)
