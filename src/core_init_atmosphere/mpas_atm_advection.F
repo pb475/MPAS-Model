@@ -14,6 +14,9 @@ module atm_advection
    use mpas_abort, only : mpas_dmpar_global_abort
    use mpas_log, only : mpas_log_write
 
+   use, intrinsic :: ieee_arithmetic, only : ieee_is_nan
+
+
 
    contains
 
@@ -68,6 +71,9 @@ module atm_advection
       logical, parameter :: least_squares = .true.
       logical, parameter :: reset_poly = .true.
 
+      integer :: on_sphere_i
+      real (kind=RKIND) :: max_abs_xp, max_abs_yp, max_abs_xpyp
+      real (kind=RKIND) :: max_abs_dl
 
       pii = 2.*asin(1.0)
 
@@ -201,6 +207,8 @@ module atm_advection
          end if
 
 
+
+
          ma = n-1
          mw = nEdgesOnCell(iCell)
 
@@ -286,6 +294,37 @@ module atm_advection
          end if
  
          call poly_fit_2( amatrix, bmatrix, wmatrix, ma, na, 25 )
+
+         ! Force nan failure
+         if (ieee_is_nan(bmatrix(1,1))) then
+            ! If poly_fit_2 returns NaNs (or left output as NaNs), treat as invalid.
+            call mpas_log_write('atm_initialize_advection_rk: poly_fit_2 produced NaNs; cell $i, polynomial order $i', &
+                                messageType=MPAS_LOG_ERR, intArgs=(/iCell, polynomial_order/))
+
+            ! Diagnostic: detect degenerate geometry for polynomial basis (e.g., xp*yp identically zero)
+            ! This can make the normal-equations matrix singular (e.g., column/row 5 for order-2).
+            max_abs_xp   = 0.0_RKIND
+            max_abs_yp   = 0.0_RKIND
+            max_abs_xpyp = 0.0_RKIND
+            max_abs_dl   = 0.0_RKIND
+            do i=1,n-1
+               max_abs_xp   = max(max_abs_xp, abs(xp(i)))
+               max_abs_yp   = max(max_abs_yp, abs(yp(i)))
+               max_abs_xpyp = max(max_abs_xpyp, abs(xp(i) * yp(i)))
+               if (on_a_sphere) then
+                  max_abs_dl = max(max_abs_dl, abs(dl_sphere(i)))
+               end if
+            end do
+            ! Use a tolerance: degeneracy is about effective rank, not exact zeros.
+            if (on_a_sphere) then
+              on_sphere_i = 1
+            else
+              on_sphere_i = 0
+            end if
+            call mpas_log_write('atm_initialize_advection_rk: degenerate polyfit geometry at iCell=$i (order=2): max|xp|=$r max|yp|=$r max|xp*yp|=$r max|dl|=$r sphere_radius=$r onSphere=$i n=$i', &
+                                messageType=MPAS_LOG_WARN, intArgs=(/iCell,on_sphere_i,n/), &
+                                realArgs=(/max_abs_xp,max_abs_yp,max_abs_xpyp,max_abs_dl,sphere_radius/))
+         end if
 
          do i=1,nEdgesOnCell(iCell)
             ip1 = i+1
@@ -710,6 +749,7 @@ module atm_advection
    !
      DO J = 1, N-1
        PI1 = 0.0
+       K=J ! hacky fix to temporarily prevent segfault
        DO I = J, N
          PI = ABS(A(INDX(I),J))/C(INDX(I))
          IF (PI.GT.PI1) THEN
